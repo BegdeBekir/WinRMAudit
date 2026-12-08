@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "winrmaudit"
+version = "1.0.0"
+description = "Audit WS-Management listeners (WinRM 5985 / 5986 and OMI 1270 on Linux / Azure): which authentication schemes they accept, what the unauthenticated Identify request reveals, OMIGOD-vulnerable OMI versions, the Windows build and domain from the NTLM challenge, and the HTTPS certificate."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "BegdeBekir"}]
+keywords = ["pentest", "security", "network", "winrm", "wsman", "omi", "omigod", "credssp", "powershell-remoting"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Topic :: Security",
+    "Topic :: System :: Networking",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/BegdeBekir/WinRMAudit"
+Issues = "https://github.com/BegdeBekir/WinRMAudit/issues"
+
+[project.scripts]
+winrmaudit = "winrmaudit.cli:main"
+
+[tool.setuptools]
+packages = ["winrmaudit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

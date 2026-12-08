@@ -1,0 +1,190 @@
+# WinRMAudit
+
+[![CI](https://github.com/BegdeBekir/WinRMAudit/actions/workflows/ci.yml/badge.svg)](https://github.com/BegdeBekir/WinRMAudit/actions/workflows/ci.yml) ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+
+**Audit WS-Management listeners (WinRM 5985 / 5986 and OMI 1270 on Linux / Azure): which authentication schemes they accept, what the unauthenticated Identify request reveals, OMIGOD-vulnerable OMI versions, the Windows build and domain from the NTLM challenge, and the HTTPS certificate.**
+
+WinRM is the transport behind PowerShell remoting and evil-winrm: with an administrator password it is a remote
+shell, and its configuration decides how that password travels. WinRMAudit finds WS-Management listeners and
+reports, without credentials:
+
+* the authentication schemes in the 401 challenge — Basic (clear-text password, worst over HTTP) and CredSSP
+  (the user's full credentials are delegated to the server) are findings;
+* the unauthenticated WS-Man `Identify` answer — product vendor and version, which gives the Windows build on
+  WinRM and the exact OMI version on Linux / Azure VMs, so OMIGOD (CVE-2021-38647, unauthenticated root RCE in
+  OMI before 1.6.8-1) is flagged from the version alone;
+* host name, domain and OS build from the NTLM challenge (Negotiate), evaluated against the Windows lifecycle;
+* TLS version and certificate of HTTPS listeners (subject, issuer, expiry).
+
+Everything is built in; no third-party package.
+
+Step **21** of the internal network pentest toolkit — see [the full list](#the-toolkit).
+
+## What it finds
+
+| Check | Severity | What it means |
+|---|---|---|
+| `winrm-omigod` | critical | OMI older than 1.6.8-1 (OMIGOD, CVE-2021-38647 and related) |
+| `winrm-basic-auth` | medium / low | Basic authentication offered (medium over HTTP, low over HTTPS) |
+| `winrm-credssp` | medium | CredSSP accepted — full credential delegation to the server |
+| `winrm-eol-os` | medium | End-of-life Windows build with WinRM exposed |
+| `winrm-cert-expired` | low | HTTPS listener certificate expired |
+| `winrm-exposed` | info | WS-Management reachable (remote shell with admin credentials) |
+
+## How it works
+
+* `POST /wsman` with an empty SOAP body: the 401 `WWW-Authenticate` headers list the schemes (Negotiate,
+  Kerberos, Basic, CredSSP). Non-WS-Man HTTP servers on the same port are ignored.
+* `POST /wsman` with the header `WSMANIDENTIFY: unauthenticated` and an `Identify` envelope — answered without
+  authentication by default on Windows and OMI — gives `ProductVendor` and `ProductVersion`.
+* `Authorization: Negotiate <NTLM NEGOTIATE>` returns the NTLM CHALLENGE with NetBIOS / DNS names and the OS
+  version. No AUTHENTICATE message is ever sent.
+* Ports 5986 and 1270 are tried with TLS first and plain HTTP as a fallback (and the other way round for custom
+  ports), so misconfigured listeners are still found.
+
+## Install
+
+Python 3.10 or newer.
+
+```bash
+pip install git+https://github.com/BegdeBekir/WinRMAudit
+```
+
+Or download the wheel from the [latest release](https://github.com/BegdeBekir/WinRMAudit/releases/latest) and `pip install` it. Without installing: `python -m winrmaudit …` from a checkout.
+
+## Usage
+
+```bash
+# a subnet
+winrmaudit 10.0.0.0/24
+
+# hosts from PortProbe, report files
+winrmaudit --from scan.json -o winrm.json -o winrm.md
+
+# Azure / Linux OMI on all its ports
+winrmaudit 10.1.0.0/24 --ports 5985,5986,1270
+
+# only real findings
+winrmaudit 10.0.0.0/24 --no-exposure-finding --min-severity low
+```
+
+Example output (from the [test lab](#tested-against)):
+
+```text
+HOST         PORT  SCHEME  AUTH                       VENDOR                          VERSION                            OS                                     NAME    DOMAIN
+-----------  ----  ------  -------------------------  ------------------------------  ---------------------------------  -------------------------------------  ------  ------
+10.77.0.100  5985  http    Negotiate, Basic, CredSSP  Microsoft Corporation           OS: 10.0.14393 SP: 0.0 Stack: 3.0  Windows 10 1607 / Windows Server 2016  MGMT01  LAB
+10.77.0.100  1270  http    Basic                      Open Management Infrastructure  1.6.6-0
+
+SEVERITY  TARGET            FINDING
+--------  ----------------  -------------------------------------------------
+CRITICAL  10.77.0.100:1270  OMI 1.6.6-0 vulnerable to OMIGOD (CVE-2021-38647)
+MEDIUM    10.77.0.100:1270  OMI offers Basic authentication over HTTP
+MEDIUM    10.77.0.100:5985  WinRM offers Basic authentication over HTTP
+MEDIUM    10.77.0.100:5985  WinRM accepts CredSSP
+INFO      10.77.0.100:5985  Remote management (WS-Man) reachable
+```
+
+### Tool options
+
+| Option | Meaning |
+|---|---|
+| `--ports` | ports to test (default 5985,5986,1270) |
+| `--tls-ports` | ports that speak TLS besides 5986 / 443 (default 1270) |
+| `--no-exposure-finding` | do not add the informational 'WS-Man reachable' finding |
+
+### Common options
+
+Every tool in the toolkit shares these.
+
+| Option | Meaning |
+|---|---|
+| `TARGET …` | IPs, hostnames, CIDR (`10.0.0.0/24`), ranges (`10.0.0.1-50`) or `host:port` |
+| `-iL FILE` | read targets from a file, one per line (`-` = stdin) |
+| `--from JSON` | take targets from another tool's `-o results.json` (HostSweep, PortProbe, …) |
+| `--exclude LIST` | IPs / networks / names never to touch |
+| `--max-hosts N` | refuse to run on more hosts than this (default 65536) |
+| `-c N` / `--rate N` / `-t SEC` | parallelism, new connections per second, network timeout |
+| `-o FILE` | write `.json`, `.jsonl`, `.csv` or `.md` (repeatable) |
+| `--format json\|jsonl\|csv` | machine output on stdout instead of the table |
+| `--min-severity LEVEL` / `--findings-only` | filter what is shown |
+| `-q` / `--debug` / `--no-color` | quiet, per-host errors, plain output |
+
+## Output
+
+The table goes to stdout and progress to stderr, so `> file` keeps only results. With `-o` you get:
+
+- **`.json`** — everything: results, findings (check id, severity, evidence, remediation) and a severity summary. Other tools read it with `--from`.
+- **`.csv`** — the results table, safe to open in Excel (cells starting with `= + - @` are escaped).
+- **`.md`** — findings and results as Markdown tables, ready to paste into a report.
+- **`.jsonl`** — one result per line, for `jq` and log pipelines.
+
+## Chaining
+
+```bash
+portprobe 10.0.0.0/24 -p 5985,5986,1270 -o scan.json
+winrmaudit --from scan.json -o winrm.json
+legacywindows --from scan.json      # full end-of-life picture
+```
+
+## Safety
+
+Unauthenticated requests only: the 401 challenge, the WS-Man Identify request and an NTLM NEGOTIATE. No credentials, no command, and the OMIGOD bug is never triggered — the version is read, not exploited.
+
+- Scope is explicit: nothing is scanned that is not on the command line, in `-iL` or in `--from`, and `--exclude` always wins.
+- `--rate`, `-c` and `-t` keep the load predictable on fragile networks.
+- Use it only on networks you are authorised to test.
+
+## Tested against
+
+A Docker lab (`10.77.0.0/24`) with a Samba AD domain controller, Samba file servers (SMB1 with signing off, and SMB3 with signing required), Redis, MongoDB, PostgreSQL, MySQL, Memcached, Apache 2.4.49, nginx 1.18 with TLS 1.0, Tomcat 8.5, a legacy host with vsftpd, telnet, SNMP and weak SSH, and xrdp — plus a real Windows 11 24H2 host. Tested against a lab WinRM listener (Basic + CredSSP enabled, Server 2016 build) and an OMI 1.6.6 listener on 1270; HTTPS, patched OMI and end-of-life cases are covered by unit tests.
+
+## The toolkit
+
+One tool per step of an internal network penetration test. Each one does one job, reads the previous one's JSON with `--from`, and writes findings with severity, evidence and remediation.
+
+| # | Tool | Finds |
+|---|---|---|
+| 1 | [HostSweep](https://github.com/BegdeBekir/HostSweep) | Live hosts, NetBIOS names, domain controllers, MAC vendors |
+| 2 | [PortProbe](https://github.com/BegdeBekir/PortProbe) | Open TCP/UDP ports with service, product and version |
+| 4 | [LegacyWindows](https://github.com/BegdeBekir/LegacyWindows) | End-of-life Windows (2000 … 2012 R2, old 10/11), SMBv1, MS17-010 |
+| 5 | [VersionHunter](https://github.com/BegdeBekir/VersionHunter) | End-of-life software and versions with known critical CVEs |
+| 6 | [SMBAudit](https://github.com/BegdeBekir/SMBAudit) | SMB signing, SMB1, null sessions, guest access, readable / writable shares |
+| 7 | [ShareSecrets](https://github.com/BegdeBekir/ShareSecrets) | Passwords, keys, vaults, unattend files and backups inside readable shares |
+| 8 | [GPPHunter](https://github.com/BegdeBekir/GPPHunter) | GPP cpassword (MS14-025) and passwords in logon scripts on SYSVOL / NETLOGON |
+| 9 | [LDAPAudit](https://github.com/BegdeBekir/LDAPAudit) | LDAP signing, LDAPS channel binding, anonymous search, cleartext binds |
+| 10 | [ADPosture](https://github.com/BegdeBekir/ADPosture) | AD password policy, krbtgt age, privileged groups, risky account flags, stale and EOL objects |
+| 11 | [KerberosAudit](https://github.com/BegdeBekir/KerberosAudit) | AS-REP roastable and Kerberoastable accounts, DES / RC4 on the KDC, accounts without AES keys |
+| 12 | [DelegationAudit](https://github.com/BegdeBekir/DelegationAudit) | Unconstrained, constrained (protocol transition) and resource-based delegation paths |
+| 13 | [ADCSAudit](https://github.com/BegdeBekir/ADCSAudit) | AD CS: ESC1, ESC2, ESC3, ESC4, ESC5, ESC8, ESC9, ESC13, ESC15 |
+| 14 | [LAPSAudit](https://github.com/BegdeBekir/LAPSAudit) | LAPS coverage, stopped rotation, who can read local admin passwords |
+| 15 | [MAQCheck](https://github.com/BegdeBekir/MAQCheck) | MachineAccountQuota, SeMachineAccountPrivilege, CreateChild ACEs, user-created computers |
+| 16 | [CoercionSurface](https://github.com/BegdeBekir/CoercionSurface) | PrinterBug, PetitPotam, DFSCoerce, ShadowCoerce, MS-EVEN, WebClient — detected, never triggered |
+| 17 | [ZeroLogonCheck](https://github.com/BegdeBekir/ZeroLogonCheck) | Non-destructive CVE-2020-1472 (ZeroLogon) test |
+| 18 | [RPCMap](https://github.com/BegdeBekir/RPCMap) | Anonymous RPC endpoint-mapper inventory with interface names, roles and attack surface |
+| 19 | [RelaySurface](https://github.com/BegdeBekir/RelaySurface) | NTLM relay targets: SMB signing, DC LDAP signing / LDAPS channel binding, HTTP(S) NTLM endpoints |
+| 20 | [RDPAudit](https://github.com/BegdeBekir/RDPAudit) | NLA, Standard RDP Security, TLS and certificate, OS build, BlueKeep-era hosts |
+| 21 | **WinRMAudit** | WinRM / OMI listeners: Basic and CredSSP auth, unauthenticated Identify, OMIGOD, OS build, certificate |
+| 22 | [WSUSAudit](https://github.com/BegdeBekir/WSUSAudit) | WSUS over HTTP, client update policy in Group Policy, user-proxy detection, CVE-2025-59287 surface |
+| 23 | [NameResAudit](https://github.com/BegdeBekir/NameResAudit) | LLMNR / NBT-NS / mDNS: passive capture of poisonable queries, responders per host, GPO check |
+| 24 | [WPADCheck](https://github.com/BegdeBekir/WPADCheck) | WPAD: wpad.<domain> in DNS and what it serves, PAC servers, LLMNR fall-through, DisableWpad policy |
+| 25 | [IPv6Audit](https://github.com/BegdeBekir/IPv6Audit) | Unmanaged IPv6: DHCPv6 clients with no DHCPv6 server (mitm6), router advertisements, DHCPv6 servers, IPv6 GPO |
+| 26 | [DNSAudit](https://github.com/BegdeBekir/DNSAudit) | DNS servers: zone transfer (AXFR), unsigned dynamic updates, open recursion, version / end-of-life BIND |
+| 27 | [DHCPAudit](https://github.com/BegdeBekir/DHCPAudit) | DHCP servers on the segment (rogue / multiple) and what they hand out: WPAD, DNS, WINS / node type, PXE |
+| 28 | [SNMPAudit](https://github.com/BegdeBekir/SNMPAudit) | Vendor-default SNMP communities, what they expose (Windows users, process command lines), writable communities, SNMPv3 engine |
+| 29 | [InfraAudit](https://github.com/BegdeBekir/InfraAudit) | Cisco Smart Install, device configs on TFTP, HSRP / VRRP without real authentication |
+| 30 | [IPMIAudit](https://github.com/BegdeBekir/IPMIAudit) | BMC / IPMI on UDP 623: cipher suite 0, IPMI 2.0 RAKP hash exposure, anonymous login, IPMI 1.5 weak auth |
+| 31 | [TLSAudit](https://github.com/BegdeBekir/TLSAudit) | TLS / SSL audit: SSLv2/v3, TLS 1.0/1.1, weak suites, weak DH, CRIME, renegotiation, fallback SCSV, certificates — direct and STARTTLS |
+| 32 | [SSHAudit](https://github.com/BegdeBekir/SSHAudit) | SSH server audit: weak algorithms, Terrapin, weak / DSA / cloned host keys, password and 'none' auth, CVEs |
+| 33 | [CleartextAudit](https://github.com/BegdeBekir/CleartextAudit) | Services that take passwords in clear text: Telnet, r-services, FTP, mail before STARTTLS, HTTP Basic / forms, LDAP simple bind |
+| 34 | [FTPAudit](https://github.com/BegdeBekir/FTPAudit) | FTP audit: anonymous access and what it exposes, writable folders, FTP bounce, mod_copy, backdoored / vulnerable versions |
+| 35 | [NFSAudit](https://github.com/BegdeBekir/NFSAudit) | NFS / ONC RPC audit: exports and who may mount them, root_squash, world-writable exports, exposed files, NIS, legacy RPC daemons |
+| 36 | [RemoteAccessAudit](https://github.com/BegdeBekir/RemoteAccessAudit) | Remote-control exposure: VNC without / with weak auth, open X11 displays, Radmin, Citrix, TeamViewer, AnyDesk, pcAnywhere, DameWare |
+| 37 | [SMTPAudit](https://github.com/BegdeBekir/SMTPAudit) | Mail server audit: open relay (no DATA ever sent), VRFY / EXPN / RCPT user enumeration, internal spoofing, STARTTLS, NTLM leak, CVEs |
+| 38 | [NTPAudit](https://github.com/BegdeBekir/NTPAudit) | NTP server audit: time source and clock offset, mode 6 READVAR, MONLIST amplification (CVE-2013-5211), ntpd CVEs |
+| 39 | [PrinterAudit](https://github.com/BegdeBekir/PrinterAudit) | Printer and print server audit: raw / PJL port and file system, IPP job and owner disclosure, CUPS admin and CVEs, LPD |
+| 40 | [DBExposure](https://github.com/BegdeBekir/DBExposure) | Database exposure: unauthenticated Redis / MongoDB / Elasticsearch / CouchDB / Cassandra / ClickHouse / InfluxDB / Memcached, PostgreSQL trust, missing TLS, SQL Server / Oracle versions |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
