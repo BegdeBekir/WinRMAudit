@@ -4,6 +4,10 @@
 
 **Audit WS-Management listeners (WinRM 5985 / 5986 and OMI 1270 on Linux / Azure): which authentication schemes they accept, what the unauthenticated Identify request reveals, OMIGOD-vulnerable OMI versions, the Windows build and domain from the NTLM challenge, and the HTTPS certificate.**
 
+![WinRMAudit — a real run](docs/demo.svg)
+
+<sub>A real run, recorded for this README — where it ran is in the window title and under [Tested against](#tested-against).</sub>
+
 WinRM is the transport behind PowerShell remoting and evil-winrm: with an administrator password it is a remote
 shell, and its configuration decides how that password travels. WinRMAudit finds WS-Management listeners and
 reports, without credentials:
